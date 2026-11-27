@@ -384,6 +384,7 @@ td.chord { font-family: var(--serif); font-size: 1rem; white-space: nowrap; }
             <label><input type="radio" name="mode" value="gauntlet"><span>Gauntlet</span></label>
           </div>
           <p class="sub" id="mode-desc"></p>
+          <label class="toggle"><input type="checkbox" id="instant-toggle"> No pause: go straight to the next chord after a correct answer</label>
 
           <h2>Input</h2>
           <div class="seg" id="input-seg">
@@ -518,6 +519,10 @@ td.chord { font-family: var(--serif); font-size: 1rem; white-space: nowrap; }
   // step = letter distance from the root, semi = semitones above the root
   const DEGREES = {
     'R':   { step: 0, semi: 0,  label: 'R' },
+    // Altered 9ths are spelled the way upper-structure triads read (C7: D♭ / C♯, E♭)
+    'b9':  { step: 1, semi: 1,  label: '♭9' },
+    'b9s': { step: 0, semi: 1,  label: '♭9' },
+    '#9':  { step: 2, semi: 3,  label: '♯9' },
     '9':   { step: 1, semi: 2,  label: '9' },
     'b3':  { step: 2, semi: 3,  label: '♭3' },
     '3':   { step: 2, semi: 4,  label: '3' },
@@ -741,6 +746,29 @@ td.chord { font-family: var(--serif); font-size: 1rem; white-space: nowrap; }
   }
 
   const triadDegrees = (q) => ['R', q.third, q.fifth];
+
+  /* ---------- Upper structure triads: major/minor triads in the RH over a LH shell ---------- */
+  // [numeral, degrees of the triad tones (root, 3rd, 5th of the triad) relative to the chord]
+  const UST = {
+    maj7: [['II', ['9', '#11', '13']], ['V', ['5', '7', '9']]],
+    m7:   [['♭VII', ['b7', '9', '11']], ['IV', ['11', '13', 'R']]],
+    dom7: [['II', ['9', '#11', '13']], ['♭III', ['#9', '5', 'b7']], ['♭V', ['b5', 'b7', 'b9']],
+           ['♭VI', ['b13', 'R', '#9']], ['VI', ['13', 'b9s', '3']]],
+    m7b5: [['♭VII', ['b7', '9', '11']], ['♭VI', ['b13', 'R', 'b3']]],
+  };
+  // Rootless A form (3–5–7–9) and B form (7–9–3–5), close position, lowest note >= minA / minB.
+  function rootlessOptions(chord, minA, minB, hand) {
+    const q = chord.quality;
+    return [[q.third, q.fifth, q.seventh, q.ninth], [q.seventh, q.ninth, q.third, q.fifth]].map((degs) => {
+      const isA = degs[0] === q.third;
+      let m = placeAt(semi(degs[0]), chord, isA ? minA : minB);
+      const notes = [{ midi: m, degree: degs[0], hand }];
+      degs.slice(1).forEach((d) => { m = placeAt(semi(d), chord, m + 1); notes.push({ midi: m, degree: d, hand }); });
+      return { notes, form: isA ? 'A' : 'B', label: (isA ? 'A form · ' : 'B form · ') + degs.map(degreeLabel).join('–') };
+    });
+  }
+
+  const ustSets = (chord) => UST[chord.quality.id].map(([num, degs]) => ({ num, degs, rels: degs.map(semi) }));
   const seventhDegrees = (q) => ['R', q.third, q.fifth, q.seventh];
 
   /* ---------- Voicing types ---------- */
@@ -847,7 +875,81 @@ td.chord { font-family: var(--serif); font-size: 1rem; white-space: nowrap; }
       options(chord) { return drop2(chord, triadDegrees(chord.quality), 55); },
     },
   });
-  const TYPE_ORDER = ['shells', 'shells95', 'quartal', 'inversions', 'triads', 'drop2'];
+  Object.assign(VOICING_TYPES, {
+    rootless: {
+      id: 'rootless',
+      family: 'seventh',
+      label: 'Rootless',
+      long: 'Four notes, no root: 3–5–7–9 or 7–9–3–5, close position',
+      noteCount: 4,
+      check(notes, chord) { return notes.length === 4 && matchesShape(notes, chord, this.options(chord)); },
+      options(chord) { return rootlessOptions(chord, 52, 46); },
+    },
+
+    ust: {
+      id: 'ust',
+      family: 'seventh',
+      label: 'Shells + upper structure',
+      long: 'LH 3rd & 7th, RH major triad from the chord’s tensions',
+      noteCount: 5,
+      check(notes, chord) {
+        if (notes.length !== 5) return false;
+        const q = chord.quality;
+        const s = sortNum(notes);
+        if (!sameSet(s.slice(0, 2).map((n) => rel(n, chord)), [semi(q.third), semi(q.seventh)])) return false;
+        const top = s.slice(2).map((n) => rel(n, chord));
+        return ustSets(chord).some((u) => sameSet(top, u.rels));
+      },
+      options(chord) {
+        const out = [];
+        for (const u of ustSets(chord)) {
+          for (const lh of lhShellOptions(chord)) {
+            let m = placeAt(u.rels[0], chord, lh.notes[1].midi + 1);
+            const notes = [...lh.notes, { midi: m, degree: u.degs[0], hand: 'R' }];
+            u.degs.slice(1).forEach((d) => { m = placeAt(semi(d), chord, m + 1); notes.push({ midi: m, degree: d, hand: 'R' }); });
+            const triad = spell(chord, u.degs[0]);
+            out.push({
+              notes,
+              label: `${u.num} triad (${triad}) · ${u.degs.map(degreeLabel).join(' ')} · LH ${lh.notes.map((n) => degreeLabel(n.degree)).join('–')}`,
+            });
+          }
+        }
+        return out;
+      },
+    },
+  });
+  Object.assign(VOICING_TYPES, {
+    rootlessUst: {
+      id: 'rootlessUst',
+      family: 'seventh',
+      label: 'Rootless + upper structure',
+      long: 'LH rootless 3–5–7–9 or 7–9–3–5, RH major triad from the chord’s tensions',
+      noteCount: 7,
+      check(notes, chord) {
+        if (notes.length !== 7) return false;
+        const s = sortNum(notes);
+        if (!matchesShape(s.slice(0, 4), chord, rootlessOptions(chord, 52, 46))) return false;
+        const top = s.slice(4).map((n) => rel(n, chord));
+        return ustSets(chord).some((u) => sameSet(top, u.rels));
+      },
+      options(chord) {
+        const out = [];
+        for (const u of ustSets(chord)) {
+          for (const lh of rootlessOptions(chord, 43, 40, 'L')) {
+            let m = placeAt(u.rels[0], chord, lh.notes[3].midi + 1);
+            const notes = [...lh.notes, { midi: m, degree: u.degs[0], hand: 'R' }];
+            u.degs.slice(1).forEach((d) => { m = placeAt(semi(d), chord, m + 1); notes.push({ midi: m, degree: d, hand: 'R' }); });
+            out.push({
+              notes,
+              label: `${u.num} triad (${spell(chord, u.degs[0])}) · ${u.degs.map(degreeLabel).join(' ')} · LH ${lh.form} form`,
+            });
+          }
+        }
+        return out;
+      },
+    },
+  });
+  const TYPE_ORDER = ['inversions', 'shells', 'shells95', 'rootless', 'quartal', 'ust', 'rootlessUst', 'triads', 'drop2'];
 
   /* ---------- Progressions ---------- */
   // Each chord: [roman numeral, quality id, semitones above the key center]
@@ -1345,7 +1447,7 @@ td.chord { font-family: var(--serif); font-size: 1rem; white-space: nowrap; }
   };
 
   const settings = Object.assign(
-    { types: ['shells'], progressions: null, mode: 'practice', input: 'screen', sound: true, filter: 'all', statsType: 'all', progStatsType: 'all', beat: true, bpm: 100, spelling: 'both', order: 'progressions', practice: 'voicings', scales: null, scaleDir: 'both', keys: null },
+    { types: ['shells'], progressions: null, mode: 'practice', input: 'screen', sound: true, filter: 'all', statsType: 'all', progStatsType: 'all', beat: true, bpm: 100, spelling: 'both', order: 'progressions', practice: 'voicings', scales: null, scaleDir: 'both', keys: null, instant: true },
     store.get(STORE_SETTINGS, {})
   );
   settings.types = (settings.types || []).filter((t) => T.VOICING_TYPES[t]);
@@ -1451,6 +1553,8 @@ td.chord { font-family: var(--serif); font-size: 1rem; white-space: nowrap; }
   let evalTimer = null;
   let advanceTimer = null;
   let keyEls = new Map();
+  let flashCorrect = new Set();
+  let flashTimer = null;
 
   const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
   const heldNotes = () => [...new Set([...midiHeld, ...screenHeld])].sort((a, b) => a - b);
@@ -1486,7 +1590,7 @@ td.chord { font-family: var(--serif); font-size: 1rem; white-space: nowrap; }
       const el = document.createElement('label');
       el.className = 'option';
       el.innerHTML = `<input type="checkbox" value="${id}">
-        <div><div class="title">${type.label}</div><div class="desc">${type.long}${id === 'quartal' ? ' — several right answers' : ''}</div>
+        <div><div class="title">${type.label}</div><div class="desc">${type.long}${id === 'quartal' || id === 'ust' || id === 'rootlessUst' ? ' — several right answers' : ''}</div>
         <div class="example">${exText}</div></div>`;
       const input = el.querySelector('input');
       input.checked = settings.types.includes(id);
@@ -1606,6 +1710,10 @@ td.chord { font-family: var(--serif); font-size: 1rem; white-space: nowrap; }
         renderProgStats();
       }
     });
+
+    const it = $('#instant-toggle');
+    it.checked = settings.instant;
+    it.addEventListener('change', () => { settings.instant = it.checked; saveSettings(); });
 
     const st = $('#sound-toggle');
     st.checked = settings.sound;
@@ -2262,8 +2370,16 @@ td.chord { font-family: var(--serif); font-size: 1rem; white-space: nowrap; }
     void check.offsetWidth; // restart animation
     check.classList.add('show');
     renderStats();
-    renderKeyboard();
-    advanceTimer = setTimeout(nextPrompt, ADVANCE_MS);
+    if (settings.instant) {
+      // Briefly flash the solved notes green while the next chord is already up.
+      flashCorrect = new Set(run.kind === 'scales' ? run.prompt.played : heldNotes());
+      clearTimeout(flashTimer);
+      flashTimer = setTimeout(() => { flashCorrect = new Set(); renderKeyboard(); }, 350);
+      nextPrompt();
+    } else {
+      renderKeyboard();
+      advanceTimer = setTimeout(nextPrompt, ADVANCE_MS);
+    }
   }
 
   function mistake() {
@@ -2493,7 +2609,7 @@ td.chord { font-family: var(--serif); font-size: 1rem; white-space: nowrap; }
       const isHeld = held.has(m);
       el.classList.toggle('held', isHeld);
       el.classList.toggle('wrong', scale ? scale.wrongNote === m : !!(run && run.wrong && isHeld));
-      el.classList.toggle('correct', scale ? played.has(m) : !!(run && run.solved && isHeld));
+      el.classList.toggle('correct', flashCorrect.has(m) || (scale ? played.has(m) : !!(run && run.solved && isHeld)));
       el.classList.toggle('hint', hint.has(m));
       el.querySelector('.tag-deg').textContent = hint.get(m) || '';
     });
